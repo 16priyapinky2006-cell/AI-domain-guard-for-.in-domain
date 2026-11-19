@@ -1,0 +1,60 @@
+"""Score a domain: risk 0-100, tier, and human-readable reasons."""
+from difflib import SequenceMatcher
+
+import joblib
+import pandas as pd
+
+from features import BRANDS, FEATURES, KEYWORDS, clean, extract, main_label
+
+_art = joblib.load("models/model.joblib")
+MODEL, BASE = _art["model"], _art["baseline"]
+
+GENERIC = {
+    "digit_count": "Digits mixed into the name",
+    "digit_ratio": "High share of digits in the name",
+    "length": "Unusually long name",
+    "entropy": "Random-looking characters",
+    "hyphen_count": "Many hyphens in the name",
+    "subdomain_count": "Extra subdomain levels",
+}
+
+
+def tier(score: int) -> str:
+    return "High" if score >= 80 else "Medium" if score >= 50 else "Low"
+
+
+def facts(domain: str) -> list:
+    """Specific, checkable signals (so the analyst sees WHAT matched)."""
+    host = clean(domain)
+    name, _ = main_label(host)
+    out = []
+    found = [k for k in KEYWORDS if k in host]
+    if found:
+        out.append("Uses urgency keyword(s): " + ", ".join(found))
+    parts = name.split("-") + [name.replace("-", "")]
+    sim, brand = max((SequenceMatcher(None, p, b).ratio(), b) for p in parts for b in BRANDS)
+    if name != brand and sim >= 0.75:
+        out.append(f"Looks like the brand '{brand}' (lookalike)")
+    if "xn--" in host:
+        out.append("Uses punycode (possible lookalike characters)")
+    return out
+
+
+def score_domain(domain: str) -> dict:
+    row = pd.DataFrame([extract(domain)])[FEATURES]
+    p = MODEL.predict_proba(row)[0, 1]
+    # Occlusion: reset one feature to the "normal" value and see how far the score drops.
+    drops = {}
+    for f in FEATURES:
+        r2 = row.copy()
+        r2[f] = BASE[f]
+        drops[f] = p - MODEL.predict_proba(r2)[0, 1]
+    reasons = facts(domain)
+    for f, d in sorted(drops.items(), key=lambda t: -t[1]):
+        if len(reasons) >= 3:
+            break
+        if f in GENERIC and d > 0.05:
+            reasons.append(GENERIC[f])
+    s = int(round(p * 100))
+    return {"domain": domain, "score": s, "tier": tier(s),
+            "reasons": "; ".join(reasons[:3]) if reasons else "No strong warning signs"}

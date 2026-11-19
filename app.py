@@ -1,0 +1,179 @@
+"""Domain Guard dashboard. Run: streamlit run app.py"""
+import html
+import sqlite3
+
+import pandas as pd
+import streamlit as st
+
+from features import FEATURES
+from genai_summary import summarize
+from scoring import MODEL, score_domain
+
+st.set_page_config(page_title="Domain Guard", page_icon="🛡️", layout="wide")
+
+st.markdown("""<style>
+.block-container{padding-top:1.5rem;max-width:1400px}
+.hero{background:#121A33;border:1px solid #232F5C;border-radius:18px;padding:22px 26px;margin-bottom:18px}
+.hero h1{margin:0;font-size:1.9rem;color:#fff}
+.hero p{margin:4px 0 0;color:#A3AED8;font-size:.95rem}
+.kpi{border-radius:16px;padding:18px 20px}
+.kpi .l{font-size:.85rem;opacity:.9}
+.kpi .v{font-size:2.1rem;font-weight:700;line-height:1.2}
+.card{background:#121A33;border:1px solid #232F5C;border-radius:18px;padding:18px 20px;margin-bottom:16px}
+.card h3{margin:0 0 10px;font-size:1.05rem;color:#fff}
+.row{display:flex;align-items:center;gap:12px;padding:10px 0;border-top:1px solid #232F5C}
+.row:first-of-type{border-top:none}
+.dom{flex:1.4;font-family:monospace;color:#fff;font-size:.9rem;word-break:break-all}
+.pill{min-width:40px;height:40px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:700;color:#111}
+.tag{font-size:.8rem;font-weight:600;width:60px}
+.why{flex:2;color:#A3AED8;font-size:.82rem}
+.step{background:#121A33;border:1px solid #232F5C;border-top:4px solid var(--c);border-radius:14px;padding:16px;height:100%}
+.step b{color:#fff}
+.step span{color:#A3AED8;font-size:.85rem}
+.ai{background:#1B2547;border:1px solid #36448A;border-radius:12px;padding:14px;margin-top:10px;color:#E8ECFF;font-size:.9rem}
+.ai small{display:block;color:#A78BFA;font-weight:600;margin-bottom:6px}
+</style>""", unsafe_allow_html=True)
+
+TIER_COLOR = {"High": "#FB7185", "Medium": "#FBBF24", "Low": "#34D399"}
+
+db = sqlite3.connect("feedback.db", check_same_thread=False)
+db.execute("CREATE TABLE IF NOT EXISTS feedback (domain TEXT PRIMARY KEY, verdict TEXT)")
+
+
+def save(domain, verdict):
+    db.execute("INSERT OR REPLACE INTO feedback VALUES (?, ?)", (domain, verdict))
+    db.commit()
+
+
+def kpi(label, value, bg, fg="#fff"):
+    return f'<div class="kpi" style="background:{bg};color:{fg}"><div class="l">{label}</div><div class="v">{value}</div></div>'
+
+
+def ring(score, color):
+    dash = 2.51 * score
+    return (f'<svg width="110" height="110" viewBox="0 0 96 96"><circle cx="48" cy="48" r="40" fill="none" stroke="#232F5C" stroke-width="10"/>'
+            f'<circle cx="48" cy="48" r="40" fill="none" stroke="{color}" stroke-width="10" stroke-linecap="round" stroke-dasharray="{dash:.0f} 251" transform="rotate(-90 48 48)"/>'
+            f'<text x="48" y="56" text-anchor="middle" font-size="26" font-weight="700" fill="#fff">{score}</text></svg>')
+
+
+def alert_rows(d):
+    out = ""
+    for r in d.itertuples():
+        c = TIER_COLOR[r.tier]
+        out += (f'<div class="row"><div class="dom">{html.escape(r.domain)}</div>'
+                f'<div class="pill" style="background:{c}">{r.score}</div>'
+                f'<div class="tag" style="color:{c}">{r.tier}</div>'
+                f'<div class="why">{html.escape(r.reasons)}</div></div>')
+    return out
+
+
+@st.cache_data(show_spinner=False)
+def ai_text(domain, score, tier, reasons):
+    return summarize(domain, score, tier, reasons)
+
+
+def ai_box(domain, score, tier, reasons):
+    text, used_ai = ai_text(domain, score, tier, reasons)
+    label = "AI summary · review before use" if used_ai else "Auto summary (turn on GenAI with an API key)"
+    st.markdown(f'<div class="ai"><small>{label}</small>{html.escape(text)}</div>', unsafe_allow_html=True)
+
+
+try:
+    df = pd.read_csv("data/scored.csv")
+except FileNotFoundError:
+    st.error("data/scored.csv not found. Run: python score_batch.py")
+    st.stop()
+df = df.merge(pd.read_sql("SELECT * FROM feedback", db), on="domain", how="left")
+
+st.markdown('<div class="hero"><h1>🛡️ Domain Guard</h1>'
+            '<p>Early warning for suspicious .IN domains · decision support only: the tool suggests, the analyst decides · demo data</p></div>',
+            unsafe_allow_html=True)
+
+tab1, tab2, tab3 = st.tabs(["Dashboard", "Check a domain", "How it works"])
+
+# ---------------- Dashboard ----------------
+with tab1:
+    alerts = df[df.tier != "Low"]
+    true_n, false_n = int((df.verdict == "True").sum()), int((df.verdict == "False").sum())
+    precision = f"{true_n / (true_n + false_n):.0%}" if true_n + false_n else "n/a"
+    k = st.columns(4)
+    k[0].markdown(kpi("Domains scored", len(df), "#4F46E5"), unsafe_allow_html=True)
+    k[1].markdown(kpi("High risk alerts", int((df.tier == "High").sum()), "#E11D48"), unsafe_allow_html=True)
+    k[2].markdown(kpi("Pending review", int((alerts.verdict.isna()).sum()), "#FBBF24", "#3B2A00"), unsafe_allow_html=True)
+    k[3].markdown(kpi("Analyst precision", precision, "#047857"), unsafe_allow_html=True)
+    st.write("")
+
+    left, right = st.columns([3, 2])
+    with left:
+        st.markdown(f'<div class="card"><h3>Alert queue (top 12)</h3><div>{alert_rows(alerts.head(12))}</div></div>',
+                    unsafe_allow_html=True)
+        st.markdown('<div class="card"><h3>Flagged per day</h3></div>', unsafe_allow_html=True)
+        st.bar_chart(alerts.assign(day=lambda d: d.seen_at.str[:10]).groupby("day").size(), color="#FB7185")
+    with right:
+        pick = st.selectbox("Alert detail: choose a domain", alerts.domain)
+        row = df[df.domain == pick].iloc[0]
+        c = TIER_COLOR[row.tier]
+        st.markdown(f'<div class="card" style="display:flex;gap:16px;align-items:center">{ring(int(row.score), c)}'
+                    f'<div><div class="dom">{html.escape(pick)}</div>'
+                    f'<div style="color:{c};font-weight:600;margin-top:4px">{row.tier} risk</div></div></div>',
+                    unsafe_allow_html=True)
+        st.write("**Why flagged**")
+        for r in str(row.reasons).split("; "):
+            st.write("•", r)
+        ai_box(pick, int(row.score), row.tier, row.reasons)
+        a, b = st.columns(2)
+        if a.button("Mark true", use_container_width=True):
+            save(pick, "True"); st.rerun()
+        if b.button("Mark false", use_container_width=True):
+            save(pick, "False"); st.rerun()
+        if isinstance(row.verdict, str):
+            st.info(f"Analyst verdict saved: {row.verdict}")
+
+# ---------------- Check a domain ----------------
+with tab2:
+    q = st.text_input("Type any domain", placeholder="sbi-kyc-update.in")
+    if q:
+        r = score_domain(q)
+        c = TIER_COLOR[r["tier"]]
+        st.markdown(f'<div class="card" style="display:flex;gap:16px;align-items:center">{ring(r["score"], c)}'
+                    f'<div><div class="dom">{html.escape(q)}</div><div style="color:{c};font-weight:600">{r["tier"]} risk</div></div></div>',
+                    unsafe_allow_html=True)
+        st.write("**Why:**", r["reasons"])
+        ai_box(q, r["score"], r["tier"], r["reasons"])
+    else:
+        st.caption("Try: sbi-kyc-update.in, irctc-refund24.in, chennaibakery.in")
+
+# ---------------- How it works ----------------
+with tab3:
+    st.subheader("From a domain name to a risk score")
+    steps = [("1. Collect", "New .IN domains (from certificate logs or a registry list)", "#22D3EE"),
+             ("2. Features", "Turn each name into numbers: length, digits, keywords, brand similarity", "#A78BFA"),
+             ("3. Model", "Gradient Boosting gives a probability of phishing", "#FBBF24"),
+             ("4. Explain", "Show the reasons: which signals pushed the score up", "#FB7185"),
+             ("5. Analyst decides", "Marks True or False. Nothing is blocked automatically", "#34D399")]
+    cols = st.columns(5)
+    for col, (t, d, c) in zip(cols, steps):
+        col.markdown(f'<div class="step" style="--c:{c}"><b>{t}</b><br><span>{d}</span></div>', unsafe_allow_html=True)
+
+    st.markdown("""
+### The algorithm: Gradient Boosting
+The model is a team of many small decision trees. The first tree makes rough guesses. The next tree
+focuses on the domains the first one got wrong, and so on for 200 rounds. Together they give a
+probability, and probability × 100 is the **risk score**. (XGBoost, a popular library, uses the same idea.)
+
+### Where GenAI fits
+The ML model decides the score, so it is repeatable and testable. GenAI only rewrites the model's facts
+as two plain sentences for the analyst. It adds nothing new and the analyst reviews it.
+
+### What the model looks at
+""")
+    meaning = {"length": "Number of characters", "digit_count": "How many digits", "digit_ratio": "Share of digits",
+               "hyphen_count": "Number of hyphens", "subdomain_count": "Extra subdomain levels",
+               "entropy": "How random the letters look", "keyword_hits": "Words like kyc, login, refund",
+               "contains_brand": "Contains a known brand name", "brand_similarity": "How close to a known brand",
+               "exact_brand": "Is exactly a brand name (official)", "has_punycode": "Uses xn-- lookalike encoding"}
+    imp = pd.Series(MODEL.feature_importances_, index=FEATURES).sort_values(ascending=False)
+    st.dataframe(pd.DataFrame({"Feature": imp.index, "Meaning": [meaning[f] for f in imp.index],
+                               "Importance": imp.round(3).values}), hide_index=True, use_container_width=True)
+    st.bar_chart(imp, color="#22D3EE")
+    st.warning("Demo data is synthetic, so these numbers are not real accuracy. A score is a signal, not proof.")
