@@ -1,0 +1,9 @@
+venv/
+__pycache__/
+*.pyc
+feedback.db
+models/
+data/raw/
+data/scored.csv
+data/train.csv
+.env
