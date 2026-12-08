@@ -78,6 +78,39 @@ def ai_box(domain, score, tier, reasons):
     st.markdown(f'<div class="ai"><small>{label}</small>{html.escape(text)}</div>', unsafe_allow_html=True)
 
 
+def trend_svg(daily):
+    """Line chart with up/down arrows (red up = more alerts, green down = fewer)."""
+    vals = [int(v) for v in daily.values]
+    days = [d[5:] for d in daily.index]
+    W, H, L, R, T, B = 640, 250, 40, 24, 38, 36
+    ymax = max(max(vals), 1) * 1.2
+    n = len(vals)
+    xs = [L + (W - L - R) * (i / (n - 1) if n > 1 else 0.5) for i in range(n)]
+    ys = [H - B - (H - T - B) * v / ymax for v in vals]
+    out = [f'<svg width="100%" viewBox="0 0 {W} {H}">']
+    for g in range(5):
+        gy = H - B - (H - T - B) * g / 4
+        out.append(f'<line x1="{L}" y1="{gy:.0f}" x2="{W - R}" y2="{gy:.0f}" stroke="#232F5C"/>')
+        out.append(f'<text x="{L - 8}" y="{gy + 4:.0f}" text-anchor="end" font-size="11" fill="#A3AED8">{ymax * g / 4:.0f}</text>')
+    pts = " ".join(f"{x:.0f},{y:.0f}" for x, y in zip(xs, ys))
+    out.append(f'<polygon points="{xs[0]:.0f},{H - B} {pts} {xs[-1]:.0f},{H - B}" fill="#FB7185" fill-opacity="0.12"/>')
+    out.append(f'<polyline points="{pts}" fill="none" stroke="#FB7185" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>')
+    for i, (x, y, v) in enumerate(zip(xs, ys, vals)):
+        diff = v - vals[i - 1] if i else 0
+        out.append(f'<circle cx="{x:.0f}" cy="{y:.0f}" r="5" fill="#0A0F1F" stroke="#FB7185" stroke-width="3"/>')
+        if diff > 0:
+            out.append(f'<polygon points="{x:.0f},{y - 20:.0f} {x - 6:.0f},{y - 10:.0f} {x + 6:.0f},{y - 10:.0f}" fill="#FB7185"/>')
+            out.append(f'<text x="{x:.0f}" y="{y - 26:.0f}" text-anchor="middle" font-size="12" font-weight="700" fill="#FDA4AF">+{diff}</text>')
+        elif diff < 0:
+            out.append(f'<polygon points="{x:.0f},{y + 20:.0f} {x - 6:.0f},{y + 10:.0f} {x + 6:.0f},{y + 10:.0f}" fill="#34D399"/>')
+            out.append(f'<text x="{x:.0f}" y="{y - 12:.0f}" text-anchor="middle" font-size="12" font-weight="700" fill="#6EE7B7">{diff}</text>')
+        else:
+            out.append(f'<text x="{x:.0f}" y="{y - 12:.0f}" text-anchor="middle" font-size="12" font-weight="700" fill="#A3AED8">{v}</text>')
+        out.append(f'<text x="{x:.0f}" y="{H - 14}" text-anchor="middle" font-size="11" fill="#A3AED8">{days[i]}</text>')
+    out.append('</svg>')
+    return "".join(out)
+
+
 try:
     df = pd.read_csv("data/scored.csv")
 except FileNotFoundError:
@@ -107,8 +140,10 @@ with tab1:
     with left:
         st.markdown(f'<div class="card"><h3>Alert queue (top 12)</h3><div>{alert_rows(alerts.head(12))}</div></div>',
                     unsafe_allow_html=True)
-        st.markdown('<div class="card"><h3>Flagged per day</h3></div>', unsafe_allow_html=True)
-        st.bar_chart(alerts.assign(day=lambda d: d.seen_at.str[:10]).groupby("day").size(), color="#FB7185")
+        daily = alerts.assign(day=lambda d: d.seen_at.str[:10]).groupby("day").size()
+        st.markdown('<div class="card"><h3>Flagged per day</h3>' + trend_svg(daily) +
+                    '<div style="font-size:.8rem;color:#A3AED8;margin-top:6px"><span style="color:#FB7185">▲ more alerts than the day before</span> &nbsp; '
+                    '<span style="color:#34D399">▼ fewer alerts</span></div></div>', unsafe_allow_html=True)
     with right:
         pick = st.selectbox("Alert detail: choose a domain", alerts.domain)
         row = df[df.domain == pick].iloc[0]
