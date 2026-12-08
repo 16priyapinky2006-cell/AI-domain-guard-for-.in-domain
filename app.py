@@ -5,8 +5,9 @@ import sqlite3
 import pandas as pd
 import streamlit as st
 
+from checker import dns_check, domain_age_days, signal_table, verdict
 from features import FEATURES
-from genai_summary import summarize
+from genai_summary import draft_report, summarize
 from scoring import MODEL, score_domain
 
 st.set_page_config(page_title="Domain Guard", page_icon="🛡️", layout="wide")
@@ -74,8 +75,18 @@ def ai_text(domain, score, tier, reasons):
 
 def ai_box(domain, score, tier, reasons):
     text, used_ai = ai_text(domain, score, tier, reasons)
-    label = "AI summary · review before use" if used_ai else "Auto summary (turn on GenAI with an API key)"
+    label = "AI summary · review before use" if used_ai else "Auto summary"
     st.markdown(f'<div class="ai"><small>{label}</small>{html.escape(text)}</div>', unsafe_allow_html=True)
+
+
+def signal_rows(rows):
+    out = ""
+    for label, value, warn in rows:
+        icon, col = ("⚠", "#FBBF24") if warn else ("✓", "#34D399")
+        out += (f'<div class="row"><div style="width:28px;color:{col};font-weight:700">{icon}</div>'
+                f'<div style="flex:1;color:#A3AED8;font-size:.9rem">{html.escape(label)}</div>'
+                f'<div style="flex:1.2;color:#fff;font-size:.9rem">{html.escape(value)}</div></div>')
+    return out
 
 
 def trend_svg(daily):
@@ -119,10 +130,11 @@ except FileNotFoundError:
 df = df.merge(pd.read_sql("SELECT * FROM feedback", db), on="domain", how="left")
 
 st.markdown('<div class="hero"><h1>🛡️ Domain Guard</h1>'
-            '<p>Early warning for suspicious .IN domains · decision support only: the tool suggests, the analyst decides · demo data</p></div>',
+            '<p>Early warning for suspicious .IN domains · decision support only: the tool suggests, the analyst decides · demo data</p>'
+            '<p style="color:#22D3EE;margin-top:8px">New here? Open the 📘 Guide tab to see what each feature does.</p></div>',
             unsafe_allow_html=True)
 
-tab1, tab2, tab3 = st.tabs(["Dashboard", "Check a domain", "How it works"])
+tab1, tab2, tab3 = st.tabs(["🚨 Dashboard", "🧪 Check a domain", "📘 Guide"])
 
 # ---------------- Dashboard ----------------
 with tab1:
@@ -163,52 +175,102 @@ with tab1:
             save(pick, "False"); st.rerun()
         if isinstance(row.verdict, str):
             st.info(f"Analyst verdict saved: {row.verdict}")
+        if st.button("Draft abuse report", use_container_width=True):
+            with st.spinner("Drafting (local AI, may take a few seconds)..."):
+                text, used = draft_report(pick, int(row.score), row.tier, row.reasons)
+            st.session_state["report"] = (pick, text, used)
+        rep = st.session_state.get("report")
+        if rep and rep[0] == pick:
+            st.caption("AI draft · edit before sending" if rep[2] else "Template draft · edit before sending")
+            edited = st.text_area("Abuse report draft", rep[1], height=240)
+            st.download_button("Download report (.txt)", edited.encode(), f"abuse_report_{pick}.txt", "text/plain")
 
 # ---------------- Check a domain ----------------
 with tab2:
     q = st.text_input("Type any domain", placeholder="sbi-kyc-update.in")
+    live = st.checkbox("Also run live checks (DNS + domain age, needs internet)")
     if q:
         r = score_domain(q)
+        head, hc = verdict(r["score"])
         c = TIER_COLOR[r["tier"]]
         st.markdown(f'<div class="card" style="display:flex;gap:16px;align-items:center">{ring(r["score"], c)}'
-                    f'<div><div class="dom">{html.escape(q)}</div><div style="color:{c};font-weight:600">{r["tier"]} risk</div></div></div>',
+                    f'<div><div class="dom">{html.escape(q)}</div>'
+                    f'<div style="color:{hc};font-weight:600;margin-top:4px">{html.escape(head)}</div></div></div>',
                     unsafe_allow_html=True)
+        st.markdown(f'<div class="card"><h3>Signals checked</h3><div>{signal_rows(signal_table(q))}</div></div>',
+                    unsafe_allow_html=True)
+        if live:
+            with st.spinner("Running live checks..."):
+                ips, age = dns_check(q), domain_age_days(q)
+            live_rows = [("Resolves in DNS", ", ".join(ips) if ips else "no", not ips),
+                         ("Domain age", f"{age} days" if age is not None else "not available", age is not None and age < 30)]
+            st.markdown(f'<div class="card"><h3>Live checks</h3><div>{signal_rows(live_rows)}</div>'
+                        '<div style="color:#A3AED8;font-size:.8rem;margin-top:8px">Shown for the analyst. They are not part of the score yet. '
+                        'A very new domain (under 30 days) is a warning sign.</div></div>', unsafe_allow_html=True)
         st.write("**Why:**", r["reasons"])
         ai_box(q, r["score"], r["tier"], r["reasons"])
     else:
         st.caption("Try: sbi-kyc-update.in, irctc-refund24.in, chennaibakery.in")
 
-# ---------------- How it works ----------------
+    st.divider()
+    st.subheader("Bulk check")
+    bulk = st.text_area("One domain per line (up to 200)", height=120)
+    if st.button("Check all") and bulk.strip():
+        names = [d.strip() for d in bulk.splitlines() if d.strip()][:200]
+        st.session_state["bulk"] = pd.DataFrame([score_domain(d) for d in names]).sort_values("score", ascending=False)
+    if "bulk" in st.session_state:
+        out = st.session_state["bulk"]
+        st.dataframe(out, hide_index=True, use_container_width=True)
+        st.download_button("Download CSV", out.to_csv(index=False).encode(), "domain_scores.csv", "text/csv")
+
+# ---------------- Guide ----------------
 with tab3:
-    st.subheader("From a domain name to a risk score")
-    steps = [("1. Collect", "New .IN domains (from certificate logs or a registry list)", "#22D3EE"),
-             ("2. Features", "Turn each name into numbers: length, digits, keywords, brand similarity", "#A78BFA"),
-             ("3. Model", "Gradient Boosting gives a probability of phishing", "#FBBF24"),
-             ("4. Explain", "Show the reasons: which signals pushed the score up", "#FB7185"),
-             ("5. Analyst decides", "Marks True or False. Nothing is blocked automatically", "#34D399")]
-    cols = st.columns(5)
-    for col, (t, d, c) in zip(cols, steps):
-        col.markdown(f'<div class="step" style="--c:{c}"><b>{t}</b><br><span>{d}</span></div>', unsafe_allow_html=True)
+    st.subheader("What can you do in Domain Guard?")
+    st.caption("Each card shows what a feature does and where to find it.")
+    feats = [
+        ("🚨 Alert queue", "Dashboard tab", "New .IN domains ranked by risk score. Start from the top: the highest score is the most suspicious.", "#FB7185"),
+        ("🔍 Alert detail", "Dashboard tab, right side", "Pick a domain to see why it was flagged, a plain-language AI summary and its score ring.", "#22D3EE"),
+        ("✅ True / False buttons", "Dashboard tab, right side", "Tell the tool if an alert was right or wrong. This feeds the Analyst precision number.", "#34D399"),
+        ("📝 Draft abuse report", "Dashboard tab, right side", "One click drafts a report for a risky domain. Edit it, then download it.", "#A78BFA"),
+        ("🧪 Check a domain", "Check a domain tab", "Type any domain to get a score, a checklist of signals and optional live DNS and age checks.", "#FBBF24"),
+        ("📦 Bulk check", "Check a domain tab, bottom", "Paste many domains and download all the scores as a CSV file.", "#22D3EE"),
+    ]
+    cols = st.columns(3)
+    for i, (t, where, d, c) in enumerate(feats):
+        cols[i % 3].markdown(f'<div class="step" style="--c:{c};margin-bottom:14px"><b>{t}</b><br>'
+                             f'<span style="color:{c}">{where}</span><br><span>{d}</span></div>', unsafe_allow_html=True)
 
+    st.subheader("How to read a score")
     st.markdown("""
-### The algorithm: Gradient Boosting
-The model is a team of many small decision trees. The first tree makes rough guesses. The next tree
-focuses on the domains the first one got wrong, and so on for 200 rounds. Together they give a
-probability, and probability × 100 is the **risk score**. (XGBoost, a popular library, uses the same idea.)
+- **80 to 100 (High):** matches common phishing patterns. Review first.
+- **50 to 79 (Medium):** suspicious. Worth a manual look.
+- **Below 50 (Low):** no strong warning signs. This does **not** guarantee the domain is safe.
 
-### Where GenAI fits
-The ML model decides the score, so it is repeatable and testable. GenAI only rewrites the model's facts
-as two plain sentences for the analyst. It adds nothing new and the analyst reviews it.
-
-### What the model looks at
+The tool only **suggests**. The analyst decides. Nothing is blocked automatically.
 """)
-    meaning = {"length": "Number of characters", "digit_count": "How many digits", "digit_ratio": "Share of digits",
-               "hyphen_count": "Number of hyphens", "subdomain_count": "Extra subdomain levels",
-               "entropy": "How random the letters look", "keyword_hits": "Words like kyc, login, refund",
-               "contains_brand": "Contains a known brand name", "brand_similarity": "How close to a known brand",
-               "exact_brand": "Is exactly a brand name (official)", "has_punycode": "Uses xn-- lookalike encoding"}
-    imp = pd.Series(MODEL.feature_importances_, index=FEATURES).sort_values(ascending=False)
-    st.dataframe(pd.DataFrame({"Feature": imp.index, "Meaning": [meaning[f] for f in imp.index],
-                               "Importance": imp.round(3).values}), hide_index=True, use_container_width=True)
-    st.bar_chart(imp, color="#22D3EE")
-    st.warning("Demo data is synthetic, so these numbers are not real accuracy. A score is a signal, not proof.")
+
+    with st.expander("For the mentor: how the model works (optional)"):
+        steps = [("1. Collect", "New .IN domains (from certificate logs or a registry list)", "#22D3EE"),
+                 ("2. Features", "Turn each name into numbers: length, digits, keywords, brand similarity", "#A78BFA"),
+                 ("3. Model", "Gradient Boosting gives a probability of phishing", "#FBBF24"),
+                 ("4. Explain", "Show the reasons: which signals pushed the score up", "#FB7185"),
+                 ("5. Analyst decides", "Marks True or False. Nothing is blocked automatically", "#34D399")]
+        cols = st.columns(5)
+        for col, (t, d, c) in zip(cols, steps):
+            col.markdown(f'<div class="step" style="--c:{c}"><b>{t}</b><br><span>{d}</span></div>', unsafe_allow_html=True)
+        st.markdown("""
+**Algorithm: Gradient Boosting.** Many small decision trees, each one fixing the mistakes of the one before.
+Together they give a probability, and probability × 100 is the risk score.
+
+**GenAI:** a local model (Ollama) rewrites the model's facts as plain sentences. It does not decide the score.
+""")
+        meaning = {"length": "Number of characters", "digit_count": "How many digits", "digit_ratio": "Share of digits",
+                   "hyphen_count": "Number of hyphens", "subdomain_count": "Extra subdomain levels",
+                   "entropy": "How random the letters look", "keyword_hits": "Words like kyc, login, refund",
+                   "contains_brand": "Contains a known brand name", "brand_similarity": "How close to a known brand",
+                   "exact_brand": "Is exactly a brand name (official)", "has_punycode": "Uses xn-- lookalike encoding"}
+        imp = pd.Series(MODEL.feature_importances_, index=FEATURES).sort_values(ascending=False)
+        st.dataframe(pd.DataFrame({"Feature": imp.index, "Meaning": [meaning[f] for f in imp.index],
+                                   "Importance": imp.round(3).values}), hide_index=True, use_container_width=True)
+        st.bar_chart(imp, color="#22D3EE")
+        st.warning("Demo data is synthetic, so these numbers are not real accuracy. A score is a signal, not proof.")

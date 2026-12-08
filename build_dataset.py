@@ -2,7 +2,7 @@
 
 REAL DATA (use this for the internship):
   data/raw/tranco.csv      -> columns: rank,domain   (good domains, label 0)
-  data/raw/phishing.txt    -> one URL or domain per line (PhishTank/OpenPhish, label 1)
+  data/raw/phishing.txt    -> one URL or domain per line (OpenPhish etc., label 1)
 DEMO DATA: if those files are missing, a synthetic demo set is generated
 so you can run the whole pipeline today. Demo results are NOT real results.
 """
@@ -57,22 +57,39 @@ def demo_set():
 
 
 def real_set():
-    tr = pd.read_csv("data/raw/tranco.csv", names=["rank", "domain"]).head(5000)
-    good = tr["domain"].map(clean).drop_duplicates()
+    # Good: Tranco top 100k. Keep .in domains first (our target), fill the rest with other sites.
+    tr = pd.read_csv("data/raw/tranco.csv", names=["rank", "domain"]).head(100000)
+    tr["domain"] = tr["domain"].astype(str).map(clean)
+    # Bad: phishing feed. Drop raw IP addresses and duplicates.
     with open("data/raw/phishing.txt") as f:
         bad = pd.Series([clean(x) for x in f if x.strip()]).drop_duplicates()
+    bad = bad[bad.str.contains(r"\.") & ~bad.str.fullmatch(r"[\d.]+")]
+    # Keep good about 4x the bad (like the demo set) so the model sees both kinds.
+    want = max(len(bad) * 4, 500)
+    in_good = tr[tr.domain.str.endswith(".in")].domain.drop_duplicates()
+    other = tr[~tr.domain.str.endswith(".in")].domain.drop_duplicates()
+    n_in = min(len(in_good), want // 2)
+    good = pd.concat([in_good.sample(n_in, random_state=1),
+                      other.sample(min(len(other), want - n_in), random_state=1)])
+    bad = bad[~bad.isin(set(good))]            # a domain cannot be both good and bad
+    print(f"good: {len(good)} (of which .in: {n_in}) | bad: {len(bad)}")
     return pd.concat([pd.DataFrame({"domain": good, "label": 0}),
                       pd.DataFrame({"domain": bad, "label": 1})], ignore_index=True)
 
 
 if __name__ == "__main__":
     real = os.path.exists("data/raw/tranco.csv") and os.path.exists("data/raw/phishing.txt")
-    df = real_set() if real else demo_set()
-    df = df.drop_duplicates("domain").sample(frac=1, random_state=1)
+    df = (real_set() if real else demo_set()).drop_duplicates("domain").sample(frac=1, random_state=1)
+    if real:
+        # Hold out 200 domains the model never trains on, for the dashboard demo.
+        hold = pd.concat([df[df.label == 1].head(20), df[df.label == 0].head(180)])
+        df = df.drop(hold.index)
+        open("data/new_domains.txt", "w").write("\n".join(hold.sample(frac=1, random_state=2).domain))
+        print("wrote data/new_domains.txt (200 held-out domains, not used for training)")
+    else:
+        new = [good_domain() for _ in range(160)] + [bad_domain() for _ in range(40)]
+        random.shuffle(new)
+        open("data/new_domains.txt", "w").write("\n".join(new))
+        print("wrote data/new_domains.txt (FAKE demo domains)")
     df.to_csv("data/train.csv", index=False)
     print(("REAL" if real else "DEMO"), "dataset:", len(df), "rows;", int(df.label.sum()), "bad")
-    # unlabeled "new registrations" for the dashboard demo
-    new = [good_domain() for _ in range(160)] + [bad_domain() for _ in range(40)]
-    random.shuffle(new)
-    open("data/new_domains.txt", "w").write("\n".join(new))
-    print("wrote data/new_domains.txt (replace with domains from CT logs / NIXI sample)")
