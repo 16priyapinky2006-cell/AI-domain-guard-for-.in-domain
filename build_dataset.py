@@ -81,15 +81,19 @@ if __name__ == "__main__":
     real = os.path.exists("data/raw/tranco.csv") and os.path.exists("data/raw/phishing.txt")
     df = (real_set() if real else demo_set()).drop_duplicates("domain").sample(frac=1, random_state=1)
     if real:
-        # Hold out 200 domains the model never trains on, for the dashboard demo.
-        hold = pd.concat([df[df.label == 1].head(20), df[df.label == 0].head(180)])
+        # Hold out 15% of each class. The model never trains on these; the dashboard shows them.
+        hold = df.groupby("label", group_keys=False).sample(frac=0.15, random_state=2)
         df = df.drop(hold.index)
-        open("data/new_domains.txt", "w").write("\n".join(hold.sample(frac=1, random_state=2).domain))
-        print("wrote data/new_domains.txt (200 held-out domains, not used for training)")
+        hold = hold.sample(frac=1, random_state=3)
+        open("data/new_domains.txt", "w").write("\n".join(hold.domain))
+        hold[["domain", "label"]].to_csv("data/holdout_labels.csv", index=False)
+        print(f"held out {len(hold)} domains for the dashboard (not used for training); answers in data/holdout_labels.csv")
     else:
         new = [good_domain() for _ in range(160)] + [bad_domain() for _ in range(40)]
         random.shuffle(new)
         open("data/new_domains.txt", "w").write("\n".join(new))
+        if os.path.exists("data/holdout_labels.csv"):
+            os.remove("data/holdout_labels.csv")
         print("wrote data/new_domains.txt (FAKE demo domains)")
     df.to_csv("data/train.csv", index=False)
     print(("REAL" if real else "DEMO"), "dataset:", len(df), "rows;", int(df.label.sum()), "bad")

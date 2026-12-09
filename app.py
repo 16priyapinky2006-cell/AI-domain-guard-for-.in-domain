@@ -128,9 +128,11 @@ except FileNotFoundError:
     st.error("data/scored.csv not found. Run: python score_batch.py")
     st.stop()
 df = df.merge(pd.read_sql("SELECT * FROM feedback", db), on="domain", how="left")
+has_truth = "label" in df.columns and df.label.notna().any()
 
+data_note = "test sample the model never trained on" if has_truth else "demo data"
 st.markdown('<div class="hero"><h1>🛡️ Domain Guard</h1>'
-            '<p>Early warning for suspicious .IN domains · decision support only: the tool suggests, the analyst decides · demo data</p>'
+            f'<p>Early warning for suspicious .IN domains · decision support only: the tool suggests, the analyst decides · {data_note}</p>'
             '<p style="color:#22D3EE;margin-top:8px">New here? Open the 📘 Guide tab to see what each feature does.</p></div>',
             unsafe_allow_html=True)
 
@@ -148,12 +150,30 @@ with tab1:
     k[3].markdown(kpi("Analyst precision", precision, "#047857"), unsafe_allow_html=True)
     st.write("")
 
+    if has_truth:
+        flagged = df.tier != "Low"
+        P, G = int((df.label == 1).sum()), int((df.label == 0).sum())
+        tp, fp = int((flagged & (df.label == 1)).sum()), int((flagged & (df.label == 0)).sum())
+        stats = [(f"{tp} of {P}", "Phishing caught", "#34D399"),
+                 (f"{P - tp}", "Phishing missed", "#FBBF24"),
+                 (f"{fp} of {G}", "Normal sites wrongly flagged", "#FB7185"),
+                 (f"{tp / (tp + fp):.0%}" if tp + fp else "n/a", "Alerts that were right (precision)", "#22D3EE")]
+        boxes = "".join(f'<div style="flex:1 1 150px;background:#1B2547;border-radius:12px;padding:12px 14px">'
+                        f'<div style="font-size:1.4rem;font-weight:700;color:{c}">{v}</div>'
+                        f'<div style="font-size:.8rem;color:#A3AED8">{t}</div></div>' for v, t, c in stats)
+        st.markdown('<div class="card"><h3>What are these domains? How did the model do?</h3>'
+                    f'<div style="color:#A3AED8;font-size:.9rem;margin-bottom:12px">These <b style="color:#fff">{len(df)}</b> domains were kept aside '
+                    f'and never used to train the model. <b style="color:#fff">{P}</b> are known phishing URLs from the OpenPhish feed and '
+                    f'<b style="color:#fff">{G}</b> are normal sites from the Tranco list. We know the real answer, so we can check the model. '
+                    '"Flagged" means Medium or High risk.</div>'
+                    f'<div style="display:flex;flex-wrap:wrap;gap:12px">{boxes}</div></div>', unsafe_allow_html=True)
+
     left, right = st.columns([3, 2])
     with left:
         st.markdown(f'<div class="card"><h3>Alert queue (top 12)</h3><div>{alert_rows(alerts.head(12))}</div></div>',
                     unsafe_allow_html=True)
         daily = alerts.assign(day=lambda d: d.seen_at.str[:10]).groupby("day").size()
-        st.markdown('<div class="card"><h3>Flagged per day</h3>' + trend_svg(daily) +
+        st.markdown('<div class="card"><h3>Flagged per day (simulated dates in this demo)</h3>' + trend_svg(daily) +
                     '<div style="font-size:.8rem;color:#A3AED8;margin-top:6px"><span style="color:#FB7185">▲ more alerts than the day before</span> &nbsp; '
                     '<span style="color:#34D399">▼ fewer alerts</span></div></div>', unsafe_allow_html=True)
     with right:
@@ -173,6 +193,9 @@ with tab1:
             save(pick, "True"); st.rerun()
         if b.button("Mark false", use_container_width=True):
             save(pick, "False"); st.rerun()
+        if has_truth and pd.notna(row.label):
+            st.caption("Test answer: " + ("known phishing URL from the OpenPhish feed" if row.label == 1
+                                          else "normal site from the Tranco list, so this alert is a false positive"))
         if isinstance(row.verdict, str):
             st.info(f"Analyst verdict saved: {row.verdict}")
         if st.button("Draft abuse report", use_container_width=True):
@@ -214,10 +237,14 @@ with tab2:
 
     st.divider()
     st.subheader("Bulk check")
-    bulk = st.text_area("One domain per line (up to 200)", height=120)
-    if st.button("Check all") and bulk.strip():
-        names = [d.strip() for d in bulk.splitlines() if d.strip()][:200]
-        st.session_state["bulk"] = pd.DataFrame([score_domain(d) for d in names]).sort_values("score", ascending=False)
+    bulk = st.text_area("One domain per line", height=120)
+    up = st.file_uploader("...or upload a .txt / .csv file (one domain per line, up to 1000)", type=["txt", "csv"])
+    if st.button("Check all"):
+        lines = bulk.splitlines() + (up.getvalue().decode("utf-8", "ignore").splitlines() if up else [])
+        names = [x.split(",")[0].strip() for x in lines if x.strip()][:1000]
+        if names:
+            with st.spinner(f"Scoring {len(names)} domains..."):
+                st.session_state["bulk"] = pd.DataFrame([score_domain(d) for d in names]).sort_values("score", ascending=False)
     if "bulk" in st.session_state:
         out = st.session_state["bulk"]
         st.dataframe(out, hide_index=True, use_container_width=True)
@@ -239,6 +266,19 @@ with tab3:
     for i, (t, where, d, c) in enumerate(feats):
         cols[i % 3].markdown(f'<div class="step" style="--c:{c};margin-bottom:14px"><b>{t}</b><br>'
                              f'<span style="color:{c}">{where}</span><br><span>{d}</span></div>', unsafe_allow_html=True)
+
+    st.subheader("What do the reasons mean?")
+    st.markdown("""
+- **Uses urgency keyword(s):** words like kyc, login, refund that scammers use to rush people.
+- **Looks like the brand 'x':** the name is very close to a known brand (a lookalike).
+- **Extra subdomain levels:** extra parts before the main name, like `abc.def.example.com`. Phishing pages often sit on free hosting such as pages.dev or workers.dev.
+- **Unusually long name:** very long names are common in auto-generated phishing pages.
+- **Digits mixed into the name:** random numbers inside the name.
+- **Random-looking characters:** the letters look auto-generated, not like a real word.
+- **Uses punycode:** special lookalike characters (xn--).
+
+A flag means "matches phishing patterns", not "is phishing". Normal people also use free hosting, so the analyst checks.
+""")
 
     st.subheader("How to read a score")
     st.markdown("""

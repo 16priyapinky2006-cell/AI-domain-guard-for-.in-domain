@@ -1,4 +1,5 @@
 """Score every domain in data/new_domains.txt -> data/scored.csv (the dashboard reads this)."""
+import os
 import random
 from datetime import datetime, timedelta
 
@@ -15,6 +16,8 @@ for d in domains:
     r["seen_at"] = (datetime.now() - timedelta(hours=random.randint(0, 24 * 7))).strftime("%Y-%m-%d %H:%M")
     rows.append(r)
 df = pd.DataFrame(rows).sort_values("score", ascending=False)
+if os.path.exists("data/holdout_labels.csv"):   # test sample: we know which ones are really phishing
+    df = df.merge(pd.read_csv("data/holdout_labels.csv"), on="domain", how="left")
 df.to_csv("data/scored.csv", index=False)
 print(df.tier.value_counts().to_string())
 print(df.head(5).to_string(index=False))
