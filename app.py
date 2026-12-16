@@ -1,7 +1,8 @@
 """Domain Guard dashboard. Run: streamlit run app.py"""
+import hmac
 import html
+import os
 import sqlite3
-
 import pandas as pd
 import streamlit as st
 
@@ -34,7 +35,24 @@ st.markdown("""<style>
 .ai{background:#1B2547;border:1px solid #36448A;border-radius:12px;padding:14px;margin-top:10px;color:#E8ECFF;font-size:.9rem}
 .ai small{display:block;color:#A78BFA;font-weight:600;margin-bottom:6px}
 </style>""", unsafe_allow_html=True)
+def login_gate():
+    """Optional shared password. Set DOMAIN_GUARD_PASSWORD before starting.
+    If it is not set, the app is open (fine for a local demo)."""
+    pw = os.getenv("DOMAIN_GUARD_PASSWORD")
+    if not pw or st.session_state.get("authed"):
+        return
+    st.markdown('<div class="hero"><h1>🛡️ Domain Guard</h1><p>Please sign in to continue.</p></div>',
+                unsafe_allow_html=True)
+    entered = st.text_input("Password", type="password")
+    if entered and hmac.compare_digest(entered.encode(), pw.encode()):
+        st.session_state["authed"] = True
+        st.rerun()
+    elif entered:
+        st.error("Wrong password")
+    st.stop()
 
+
+login_gate()
 TIER_COLOR = {"High": "#FB7185", "Medium": "#FBBF24", "Low": "#34D399"}
 
 db = sqlite3.connect("feedback.db", check_same_thread=False)

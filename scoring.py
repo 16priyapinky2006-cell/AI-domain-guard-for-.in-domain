@@ -4,18 +4,18 @@ from difflib import SequenceMatcher
 import joblib
 import pandas as pd
 
-from features import BRANDS, FEATURES, KEYWORDS, clean, extract, main_label
+from features import BRANDS, FEATURES, KEYWORDS, clean, extract, free_host, main_label
 
 _art = joblib.load("models/model.joblib")
 MODEL, BASE = _art["model"], _art["baseline"]
 
 GENERIC = {
-    "digit_count": "Digits mixed into the name",
-    "digit_ratio": "High share of digits in the name",
-    "length": "Unusually long name",
-    "entropy": "Random-looking characters",
-    "hyphen_count": "Many hyphens in the name",
-    "subdomain_count": "Extra subdomain levels",
+    "digit_count": "Digits in the name ({digit_count})",
+    "digit_ratio": "High share of digits ({digit_ratio:.0%})",
+    "length": "Long name ({length} characters)",
+    "entropy": "Random-looking letters (entropy {entropy:.1f})",
+    "hyphen_count": "Many hyphens ({hyphen_count})",
+    "subdomain_count": "Extra subdomain levels ({subdomain_count})",
 }
 
 
@@ -37,6 +37,9 @@ def facts(domain: str) -> list:
         out.append(f"Looks like the brand '{brand}' (lookalike)")
     if "xn--" in host:
         out.append("Uses punycode (possible lookalike characters)")
+    fh = free_host(host)
+    if fh:
+        out.append(f"Free hosting platform ({fh}): often abused, but also used by normal sites")
     return out
 
 
@@ -50,11 +53,12 @@ def score_domain(domain: str) -> dict:
         r2[f] = BASE[f]
         drops[f] = p - MODEL.predict_proba(r2)[0, 1]
     reasons = facts(domain)
+    fv = extract(domain)
     for f, d in sorted(drops.items(), key=lambda t: -t[1]):
         if len(reasons) >= 3:
             break
         if f in GENERIC and d > 0.05:
-            reasons.append(GENERIC[f])
+            reasons.append(GENERIC[f].format(**fv))
     s = int(round(p * 100))
     return {"domain": domain, "score": s, "tier": tier(s),
             "reasons": "; ".join(reasons[:3]) if reasons else "No strong warning signs"}
