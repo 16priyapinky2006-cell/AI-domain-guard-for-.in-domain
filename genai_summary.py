@@ -71,3 +71,62 @@ def draft_report(domain: str, score: int, tier: str, reasons: str, age_days=None
               f"Domain: {domain}\nRisk score: {score}/100 ({tier})\nDomain age: {age}\nSignals: {reasons}")
     text, used = _generate(prompt, 260)
     return (text, True) if used else (fallback, False)
+
+def analyze_nixi_evidence(
+    domain,
+    dns_status,
+    rdap_status,
+    age_days=None,
+    vt_status="NOT_CHECKED",
+    vt_malicious=None,
+    vt_suspicious=None
+):
+    """
+    Explain NIXI domain scan evidence using local Ollama.
+    AI explains evidence; it does NOT decide the final verdict.
+    """
+
+    facts = (
+        f"Domain: {domain}\n"
+        f"DNS status: {dns_status}\n"
+        f"RDAP status: {rdap_status}\n"
+        f"Domain age in days: {age_days}\n"
+        f"VirusTotal status: {vt_status}\n"
+        f"VirusTotal malicious detections: {vt_malicious}\n"
+        f"VirusTotal suspicious detections: {vt_suspicious}\n"
+    )
+
+    fallback = (
+        f"DNS: {dns_status}. "
+        f"RDAP: {rdap_status}. "
+        "These checks alone cannot confirm whether the domain is malicious."
+    )
+
+    # No useful external threat evidence: don't ask AI to guess.
+    if (
+        vt_status != "CHECKED"
+        and not (age_days is not None and age_days < 30)
+    ):
+        return fallback, False
+
+    prompt = (
+        "You are assisting a domain registry security analyst.\n"
+        "Explain the following domain scan evidence in 2 or 3 short sentences.\n\n"
+        "STRICT RULES:\n"
+        "1. Use ONLY the supplied facts.\n"
+        "2. Never guess whether a domain is malicious.\n"
+        "3. DNS resolving does not prove legitimacy.\n"
+        "4. A young domain does not prove malicious activity.\n"
+        "5. No VirusTotal detection does not prove a domain is safe.\n"
+        "6. If evidence is insufficient, explicitly say so.\n"
+        "7. Do not invent IP addresses, registration dates or detections.\n\n"
+        "SCAN EVIDENCE:\n"
+        f"{facts}"
+    )
+
+    text, used_ai = _generate(prompt, 150)
+
+    if used_ai:
+        return text, True
+
+    return fallback, False
